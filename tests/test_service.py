@@ -90,11 +90,16 @@ async def test_only_an_admin_can_delete(client):
     assert (await client.delete("/documents/1", headers=alice)).status_code == 403
 
 
-async def test_password_guessing_is_throttled(client):
+async def test_only_failed_logins_are_throttled(client):
     await signed_in(client, "victim@example.com")
-    guess = {"username": "victim@example.com", "password": "wrong-password"}
-    codes = [(await client.post("/token", data=guess)).status_code for _ in range(12)]
-    assert codes[0] == 401 and codes[-1] == 429
+    good = {"username": "victim@example.com", "password": "correct-horse"}
+    bad = {**good, "password": "wrong-password"}
+    for _ in range(3):  # successes never use up the allowance
+        for _ in range(9):
+            assert (await client.post("/token", data=bad)).status_code == 401
+        assert (await client.post("/token", data=good)).status_code == 200  # and they reset it
+    codes = [(await client.post("/token", data=bad)).status_code for _ in range(11)]
+    assert codes[-2:] == [401, 429]
 
 
 async def test_rate_limit_returns_retry_after(client):

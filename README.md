@@ -28,7 +28,8 @@ GET /documents/{id} ─► status from Postgres, processing history from MongoDB
 - **Filtered HNSW**: `hnsw.iterative_scan` keeps scanning when the owner filter drops candidates.
 - **Auth**: scrypt password hashes, one-hour JWTs; members see only their own documents, deleting
   needs the `admin` role, read from the database
-  on each call. `/token` and `/users` are limited per client address and per email.
+  on each call. Failed logins are limited per client address and account together, sign-ups per
+  address. Behind a proxy you would need to configure the real client address.
 - **Limits**: fixed window per user in Redis, `429` with `Retry-After`.
 
 ## Run it

@@ -59,12 +59,8 @@ async def limited_user(request: Request, response: Response,
     return user
 
 
-async def limit_auth(request: Request, email: str) -> None:
-    """Slow down password guessing and mass sign-ups, per client address and per account."""
-    address = request.client.host if request.client else "unknown"
-    limit = settings().auth_attempts_per_minute
-    for key in (f"auth-ip:{address}", f"auth-email:{email.lower()}"):
-        await count_hit(request.app.state.redis, key, limit)
+def client_address(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 async def require_admin(user: dict = Depends(security.current_user), db: AsyncSession = Depends(session)) -> dict:
@@ -87,7 +83,8 @@ class NewDocument(BaseModel):
 
 @app.post("/users", status_code=201)
 async def register(body: Registration, request: Request, db: AsyncSession = Depends(session)):
-    await limit_auth(request, body.email)
+    await count_hit(request.app.state.redis, f"signup:{client_address(request)}",
+                    settings().auth_attempts_per_minute)
     hashed = await run_in_threadpool(security.hash_password, body.password)  # scrypt blocks
     user = User(email=body.email.lower(), password_hash=hashed)
     db.add(user)
@@ -101,13 +98,22 @@ async def register(body: Registration, request: Request, db: AsyncSession = Depe
 @app.post("/token")
 async def token(request: Request, form: OAuth2PasswordRequestForm = Depends(),
                 db: AsyncSession = Depends(session)):
-    await limit_auth(request, form.username)
+    # Only failures count, keyed on address and account together: guessing is throttled, but nobody
+    # elsewhere can lock an account's owner out.
+    redis: Redis = request.app.state.redis
+    failures = f"login-failures:{client_address(request)}:{form.username.lower()}"
+    if int(await redis.get(failures) or 0) >= settings().auth_attempts_per_minute:
+        raise HTTPException(429, "too many failed attempts",
+                            {"Retry-After": str(max(await redis.ttl(failures), 1))})
     user = await db.scalar(select(User).where(User.email == form.username.lower()))
     # Hash even when the account does not exist, so timing does not reveal which emails are registered.
     stored = user.password_hash if user else security.DUMMY_HASH
     matches = await run_in_threadpool(security.verify_password, form.password, stored)
     if user is None or not matches:
+        async with redis.pipeline() as pipe:
+            await pipe.incr(failures).expire(failures, 60, nx=True).execute()
         raise HTTPException(401, "wrong email or password")
+    await redis.delete(failures)
     return {"access_token": security.create_token(user.id, user.role), "token_type": "bearer"}
 
 
