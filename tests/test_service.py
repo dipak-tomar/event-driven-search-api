@@ -1,3 +1,5 @@
+import asyncio
+
 from aiokafka import AIOKafkaProducer
 from sqlalchemy import select, text, update
 from starlette.concurrency import run_in_threadpool
@@ -90,16 +92,28 @@ async def test_only_an_admin_can_delete(client):
     assert (await client.delete("/documents/1", headers=alice)).status_code == 403
 
 
-async def test_only_failed_logins_are_throttled(client):
+async def test_password_guessing_is_throttled_even_in_parallel(client):
     await signed_in(client, "victim@example.com")
-    good = {"username": "victim@example.com", "password": "correct-horse"}
+    bad = {"username": "victim@example.com", "password": "wrong-password"}
+    responses = await asyncio.gather(*(client.post("/token", data=bad) for _ in range(25)))
+    codes = [r.status_code for r in responses]
+    assert codes.count(401) == 10 and codes.count(429) == 15
+
+
+async def test_a_correct_password_clears_the_count(client):
+    await signed_in(client, "a@example.com")
+    good = {"username": "a@example.com", "password": "correct-horse"}
     bad = {**good, "password": "wrong-password"}
-    for _ in range(3):  # successes never use up the allowance
+    for _ in range(2):
         for _ in range(9):
             assert (await client.post("/token", data=bad)).status_code == 401
-        assert (await client.post("/token", data=good)).status_code == 200  # and they reset it
-    codes = [(await client.post("/token", data=bad)).status_code for _ in range(11)]
-    assert codes[-2:] == [401, 429]
+        assert (await client.post("/token", data=good)).status_code == 200
+
+
+async def test_one_client_cannot_spray_many_accounts(client):
+    codes = [(await client.post("/token", data={"username": f"u{i}@example.com", "password": "password1"})).status_code
+             for i in range(31)]
+    assert codes[:30] == [401] * 30 and codes[30] == 429
 
 
 async def test_rate_limit_returns_retry_after(client):

@@ -15,7 +15,9 @@ class Settings(BaseSettings):
     kafka_topic: str = "documents.created"
     embedder: str = "fastembed"  # or "hash" for tests and offline use
     rate_limit_per_minute: int = 60
-    auth_attempts_per_minute: int = 10
+    auth_attempts_per_minute: int = 10  # one client guessing one account
+    auth_ip_attempts_per_minute: int = 30  # one client, any account: also caps scrypt work
+    auth_account_attempts_per_minute: int = 100  # one account, any client
 
     @property
     def sync_postgres_url(self) -> str:

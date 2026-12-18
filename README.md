@@ -28,8 +28,9 @@ GET /documents/{id} ─► status from Postgres, processing history from MongoDB
 - **Filtered HNSW**: `hnsw.iterative_scan` keeps scanning when the owner filter drops candidates.
 - **Auth**: scrypt password hashes, one-hour JWTs; members see only their own documents, deleting
   needs the `admin` role, read from the database
-  on each call. Failed logins are limited per client address and account together, sign-ups per
-  address. Behind a proxy you would need to configure the real client address.
+  on each call. Login attempts are counted before the password
+  check, per client and account, per client, and (much higher) per account; sign-ups per address. Behind
+  a proxy you would need to configure the real client address.
 - **Limits**: fixed window per user in Redis, `429` with `Retry-After`.
 
 ## Run it
@@ -56,7 +57,7 @@ embedding model.
 docker compose up -d --wait && .venv/bin/python -m pytest
 ```
 
-The 9 tests run against the real Postgres, Redis, MongoDB and Kafka containers. They cover auth,
+The 11 tests run against the real Postgres, Redis, MongoDB and Kafka containers. They cover auth,
 the outbox to Kafka to search flow, cache invalidation, owner isolation, idempotent indexing, the
 admin-only delete, login throttling, rate limiting and the HNSW index. They use the offline `hash` embedder and call
 the Celery task function directly; the worker process itself was checked by hand.

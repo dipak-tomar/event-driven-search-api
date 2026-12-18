@@ -98,22 +98,25 @@ async def register(body: Registration, request: Request, db: AsyncSession = Depe
 @app.post("/token")
 async def token(request: Request, form: OAuth2PasswordRequestForm = Depends(),
                 db: AsyncSession = Depends(session)):
-    # Only failures count, keyed on address and account together: guessing is throttled, but nobody
-    # elsewhere can lock an account's owner out.
+    email = form.username.lower()
+    if len(email) > 254:
+        raise HTTPException(401, "wrong email or password")
     redis: Redis = request.app.state.redis
-    failures = f"login-failures:{client_address(request)}:{form.username.lower()}"
-    if int(await redis.get(failures) or 0) >= settings().auth_attempts_per_minute:
-        raise HTTPException(429, "too many failed attempts",
-                            {"Retry-After": str(max(await redis.ttl(failures), 1))})
+    limits = settings()
+    # Attempts are counted atomically before the password is checked, so parallel requests cannot
+    # slip past a limit. The narrow limit is per client and account; the per-account one is much
+    # higher, so that guessing from many addresses is capped without making lockout easy.
+    pair = f"auth-pair:{client_address(request)}:{email}"
+    await count_hit(redis, f"auth-ip:{client_address(request)}", limits.auth_ip_attempts_per_minute)
+    await count_hit(redis, pair, limits.auth_attempts_per_minute)
+    await count_hit(redis, f"auth-account:{email}", limits.auth_account_attempts_per_minute)
     user = await db.scalar(select(User).where(User.email == form.username.lower()))
     # Hash even when the account does not exist, so timing does not reveal which emails are registered.
     stored = user.password_hash if user else security.DUMMY_HASH
     matches = await run_in_threadpool(security.verify_password, form.password, stored)
     if user is None or not matches:
-        async with redis.pipeline() as pipe:
-            await pipe.incr(failures).expire(failures, 60, nx=True).execute()
         raise HTTPException(401, "wrong email or password")
-    await redis.delete(failures)
+    await redis.delete(pair)  # a correct password clears this client's count for the account
     return {"access_token": security.create_token(user.id, user.role), "token_type": "bearer"}
 
 
