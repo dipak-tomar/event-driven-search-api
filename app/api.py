@@ -42,16 +42,36 @@ async def session(request: Request):
         yield db
 
 
-async def limited_user(request: Request, response: Response,
-                       user: dict = Depends(security.current_user)) -> dict:
-    """Fixed-window rate limit per user, counted in Redis."""
-    redis: Redis = request.app.state.redis
-    key = f"rate:{user['id']}"
+async def count_hit(redis: Redis, key: str, limit: int) -> int:
+    """Fixed one-minute window. Raises 429 once the limit is passed, else returns what is left."""
     async with redis.pipeline() as pipe:
         count, _, ttl = await pipe.incr(key).expire(key, 60, nx=True).ttl(key).execute()
-    if count > settings().rate_limit_per_minute:
+    if count > limit:
         raise HTTPException(429, "rate limit exceeded", {"Retry-After": str(max(ttl, 1))})
-    response.headers["X-RateLimit-Remaining"] = str(settings().rate_limit_per_minute - count)
+    return limit - count
+
+
+async def limited_user(request: Request, response: Response,
+                       user: dict = Depends(security.current_user)) -> dict:
+    remaining = await count_hit(request.app.state.redis, f"rate:{user['id']}",
+                                settings().rate_limit_per_minute)
+    response.headers["X-RateLimit-Remaining"] = str(remaining)
+    return user
+
+
+async def limit_auth(request: Request, email: str) -> None:
+    """Slow down password guessing and mass sign-ups, per client address and per account."""
+    address = request.client.host if request.client else "unknown"
+    limit = settings().auth_attempts_per_minute
+    for key in (f"auth-ip:{address}", f"auth-email:{email.lower()}"):
+        await count_hit(request.app.state.redis, key, limit)
+
+
+async def require_admin(user: dict = Depends(security.current_user), db: AsyncSession = Depends(session)) -> dict:
+    # Read the role now, not from the token, so revoking it takes effect immediately.
+    account = await db.get(User, user["id"])
+    if account is None or account.role != "admin":
+        raise HTTPException(403, "admin only")
     return user
 
 
@@ -66,7 +86,8 @@ class NewDocument(BaseModel):
 
 
 @app.post("/users", status_code=201)
-async def register(body: Registration, db: AsyncSession = Depends(session)):
+async def register(body: Registration, request: Request, db: AsyncSession = Depends(session)):
+    await limit_auth(request, body.email)
     hashed = await run_in_threadpool(security.hash_password, body.password)  # scrypt blocks
     user = User(email=body.email.lower(), password_hash=hashed)
     db.add(user)
@@ -78,9 +99,14 @@ async def register(body: Registration, db: AsyncSession = Depends(session)):
 
 
 @app.post("/token")
-async def token(form: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(session)):
+async def token(request: Request, form: OAuth2PasswordRequestForm = Depends(),
+                db: AsyncSession = Depends(session)):
+    await limit_auth(request, form.username)
     user = await db.scalar(select(User).where(User.email == form.username.lower()))
-    if user is None or not await run_in_threadpool(security.verify_password, form.password, user.password_hash):
+    # Hash even when the account does not exist, so timing does not reveal which emails are registered.
+    stored = user.password_hash if user else security.DUMMY_HASH
+    matches = await run_in_threadpool(security.verify_password, form.password, stored)
+    if user is None or not matches:
         raise HTTPException(401, "wrong email or password")
     return {"access_token": security.create_token(user.id, user.role), "token_type": "bearer"}
 
@@ -141,7 +167,7 @@ async def search(q: str, request: Request, limit: int = 5, user: dict = Depends(
 
 
 @app.delete("/documents/{document_id}", status_code=204)
-async def delete_document(document_id: int, request: Request, _: dict = Depends(security.require_admin),
+async def delete_document(document_id: int, request: Request, _: dict = Depends(require_admin),
                           db: AsyncSession = Depends(session)):
     document = await db.get(Document, document_id)
     if document is None:

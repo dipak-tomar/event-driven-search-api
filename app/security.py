@@ -25,6 +25,9 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(actual.hex(), digest)
 
 
+DUMMY_HASH = hash_password(os.urandom(16).hex())
+
+
 def create_token(user_id: int, role: str) -> str:
     claims = {"sub": str(user_id), "role": role, "exp": int(time.time()) + 3600}
     return jwt.encode(claims, settings().jwt_secret, algorithm="HS256")
@@ -36,9 +39,3 @@ def current_user(token: str = Depends(oauth2)) -> dict:
     except jwt.PyJWTError as error:
         raise HTTPException(401, "invalid or expired token", {"WWW-Authenticate": "Bearer"}) from error
     return {"id": int(claims["sub"]), "role": claims["role"]}
-
-
-def require_admin(user: dict = Depends(current_user)) -> dict:
-    if user["role"] != "admin":
-        raise HTTPException(403, "admin only")
-    return user

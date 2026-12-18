@@ -84,8 +84,17 @@ async def test_only_an_admin_can_delete(client):
     assert (await client.delete("/documents/1", headers=alice)).status_code == 403
     async with app.state.sessions() as db, db.begin():
         await db.execute(update(User).values(role="admin"))
-    admin = await signed_in(client, "alice@example.com")
-    assert (await client.delete("/documents/1", headers=admin)).status_code == 204
+    assert (await client.delete("/documents/1", headers=alice)).status_code == 204  # role is read live
+    async with app.state.sessions() as db, db.begin():
+        await db.execute(update(User).values(role="member"))
+    assert (await client.delete("/documents/1", headers=alice)).status_code == 403
+
+
+async def test_password_guessing_is_throttled(client):
+    await signed_in(client, "victim@example.com")
+    guess = {"username": "victim@example.com", "password": "wrong-password"}
+    codes = [(await client.post("/token", data=guess)).status_code for _ in range(12)]
+    assert codes[0] == 401 and codes[-1] == 429
 
 
 async def test_rate_limit_returns_retry_after(client):
