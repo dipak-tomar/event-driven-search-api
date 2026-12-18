@@ -64,5 +64,7 @@ the Celery task function directly; the worker process itself was checked by hand
 
 ## Not covered
 
+The per-account login limit is a trade-off: someone sending 100 attempts a minute at one address can
+delay its owner. A real deployment would add a CAPTCHA or device trust instead of a hard `429`.
 No schema migrations (tables are created at start-up), no dead-letter topic, no token revocation,
 and Redis, MongoDB and Kafka run without authentication on localhost only.
