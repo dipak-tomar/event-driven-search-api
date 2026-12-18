@@ -1,0 +1,22 @@
+# Local development only: no TLS or auth on Redis, Mongo and Kafka, all bound to 127.0.0.1.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: search
+    ports: ["127.0.0.1:5441:5432"]
+    volumes: ["./init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6391:6379"]
+  mongo:
+    image: mongo:7
+    ports: ["127.0.0.1:27018:27017"]
+  kafka:
+    image: apache/kafka:3.9.1
+    ports: ["127.0.0.1:9092:9092"]
